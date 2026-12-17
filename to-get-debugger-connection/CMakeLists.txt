@@ -16,6 +16,9 @@ add_executable(ldr_rgb
     main.cpp
 )
 
+pico_enable_stdio_usb(ldr_rgb 1)
+pico_enable_stdio_uart(ldr_rgb 0)
+
 target_link_libraries(ldr_rgb
     pico_stdlib
     hardware_pwm

@@ -388,21 +388,97 @@ static void packet_handler(
 // Main
 // ============================================================
 
-int main()
-{
+// int main() 
+// {
+//     stdio_init_all();
+
+//     sleep_ms(1000);
+
+//     printf("\n");
+//     printf("=============================\n");
+//     printf("LDR RGB RP2350\n");
+//     printf("=============================\n");
+
+//     // Initialize RGB LEDs.
+//     setup_rgb_pwm();
+
+//     // Initial color: Royal Blue (#4169E1)
+//     set_rgb(
+//         current_red,
+//         current_green,
+//         current_blue
+//     );
+
+//     // Initialize CYW43 Bluetooth hardware.
+//     if (cyw43_arch_init()) {
+//         printf("ERROR: CYW43 initialization failed.\n");
+//         return 1;
+//     }
+
+//     printf("CYW43 initialized.\n");
+
+//     // Initialize Bluetooth protocol layers.
+//     l2cap_init();
+
+//     sm_init();
+
+//     sm_set_io_capabilities(
+//         IO_CAPABILITY_NO_INPUT_NO_OUTPUT
+//     );
+
+//     sm_set_authentication_requirements(0);
+
+//     // Initialize GATT server.
+//     att_server_init(
+//         profile_data,
+//         att_read_callback,
+//         att_write_callback
+//     );
+
+//     // Register HCI event handler.
+//     hci_event_callback_registration.callback =
+//         &packet_handler;
+
+//     hci_add_event_handler(
+//         &hci_event_callback_registration
+//     );
+
+//     // Register ATT event handler.
+//     att_server_register_packet_handler(
+//         packet_handler
+//     );
+
+//     // Turn Bluetooth on.
+//     hci_power_control(HCI_POWER_ON);
+
+//     printf("Waiting for BLE connection...\n");
+
+//     while (true) {
+//         printf("LDR-RGB is running!\n");
+//     sleep_ms(2000);
+//     }
+
+//     return 0;
+// }
+
+
+
+int main() {
     stdio_init_all();
+    sleep_ms(10000);
 
-    sleep_ms(1000);
-
-    printf("\n");
-    printf("=============================\n");
+    printf("\n=============================\n");
     printf("LDR RGB RP2350\n");
     printf("=============================\n");
+    fflush(stdout);
 
     // Initialize RGB LEDs.
     setup_rgb_pwm();
 
-    // Initial color: Royal Blue (#4169E1)
+    printf("Checkpoint 1: RGB PWM initialized.\n");
+    fflush(stdout);
+
+    // Initial color: Royal Blue (#4169E1).
     set_rgb(
         current_red,
         current_green,
@@ -412,14 +488,15 @@ int main()
     // Initialize CYW43 Bluetooth hardware.
     if (cyw43_arch_init()) {
         printf("ERROR: CYW43 initialization failed.\n");
+        fflush(stdout);
         return 1;
     }
 
-    printf("CYW43 initialized.\n");
+    printf("Checkpoint 2: CYW43 initialized.\n");
+    fflush(stdout);
 
     // Initialize Bluetooth protocol layers.
     l2cap_init();
-
     sm_init();
 
     sm_set_io_capabilities(
@@ -427,6 +504,9 @@ int main()
     );
 
     sm_set_authentication_requirements(0);
+
+    printf("Checkpoint 3: Bluetooth protocol initialized.\n");
+    fflush(stdout);
 
     // Initialize GATT server.
     att_server_init(
@@ -448,13 +528,19 @@ int main()
         packet_handler
     );
 
+    printf("Checkpoint 4: GATT server initialized.\n");
+    fflush(stdout);
+
     // Turn Bluetooth on.
     hci_power_control(HCI_POWER_ON);
 
     printf("Waiting for BLE connection...\n");
+    fflush(stdout);
 
     while (true) {
-        sleep_ms(1000);
+        sleep_ms(5000);
+        printf("LDR-RGB main loop running.\n");
+        fflush(stdout);
     }
 
     return 0;

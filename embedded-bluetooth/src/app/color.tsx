@@ -1,4 +1,5 @@
-import React, { useRef, useState } from 'react';
+
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ScrollView,
   View,
@@ -7,15 +8,63 @@ import {
   StyleSheet,
   PanResponder,
   GestureResponderEvent,
+  Pressable,
+  Platform,
+  PermissionsAndroid,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LinearGradient } from 'expo-linear-gradient';
+import { BleManager, Device } from 'react-native-ble-plx';
+
 
 // ---------- Layout constants ----------
 const SQUARE_SIZE = 260;
 const HUE_WIDTH = 260;
 const HUE_HEIGHT = 28;
 const POINTER_SIZE = 18;
+
+
+const DEVICE_NAME = 'LDR-RGB';
+
+const SERVICE_UUID =
+  '19b10000-e8f2-537e-4f6c-d104768a1214';
+
+const CHARACTERISTIC_UUID =
+  '19b10001-e8f2-537e-4f6c-d104768a1214';
+
+// One BLE manager for the application.
+const bleManager = new BleManager();
+
+// Convert our ASCII HEX string into Base64.
+// BLE-PLX expects characteristic values in Base64 format.
+function asciiToBase64(input: string): string {
+  const chars =
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+  const bytes = Array.from(input).map((character) =>
+    character.charCodeAt(0)
+  );
+
+  let output = '';
+
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = bytes[i + 1];
+    const c = bytes[i + 2];
+
+    output += chars[a >> 2];
+    output += chars[((a & 3) << 4) | (b !== undefined ? b >> 4 : 0)];
+
+    output +=
+      b !== undefined
+        ? chars[((b & 15) << 2) | (c !== undefined ? c >> 6 : 0)]
+        : '=';
+
+    output += c !== undefined ? chars[c & 63] : '=';
+  }
+
+  return output;
+}
 
 // ---------- Color math helpers ----------
 function clamp(v: number, min: number, max: number) {
@@ -194,6 +243,11 @@ function findNearestColorName(r: number, g: number, b: number): string {
 export default function Color() {
   const initialRgb = hexToRgb('#4169E1')!;
   const initialHsv = rgbToHsv(initialRgb.r, initialRgb.g, initialRgb.b);
+  const hsvRef = useRef({
+    h: initialHsv.h,
+    s: initialHsv.s,
+    v: initialHsv.v,
+  });
 
   const [hexText, setHexText] = useState('#4169E1');
   const [nameText, setNameText] = useState('Royal Blue');
@@ -202,12 +256,225 @@ export default function Color() {
   const [val, setVal] = useState(initialHsv.v);
   const [scrollEnabled, setScrollEnabled] = useState(true);
 
+
+  // ---------- BLE state ----------
+  const [foundDevice, setFoundDevice] = useState<Device | null>(null);
+  const [bleDevice, setBleDevice] = useState<Device | null>(null);
+  const [isScanning, setIsScanning] = useState(false);
+  const [bleStatus, setBleStatus] = useState('Disconnected');
+  const [bleError, setBleError] = useState('');
+  const [lastSentHex, setLastSentHex] = useState('');
+
+  const scanTimeoutRef =
+    useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  
+  // ---------- Android BLE permissions ----------
+  async function requestBlePermissions(): Promise<boolean> {
+    if (Platform.OS !== 'android') {
+      return true;
+    }
+
+    if (Number(Platform.Version) >= 31) {
+      const result = await PermissionsAndroid.requestMultiple([
+        PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
+        PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+      ]);
+
+      return (
+        result[PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN] ===
+          PermissionsAndroid.RESULTS.GRANTED &&
+        result[PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT] ===
+          PermissionsAndroid.RESULTS.GRANTED
+      );
+    }
+
+    const result = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION
+    );
+
+    return result === PermissionsAndroid.RESULTS.GRANTED;
+  }
+
+  // ---------- Scan for LDR-RGB ----------
+  async function scanForLdr() {
+    setBleError('');
+    setFoundDevice(null);
+
+    const permitted = await requestBlePermissions();
+
+    if (!permitted) {
+      setBleStatus('Bluetooth permissions were denied.');
+      return;
+    }
+
+    try {
+      const state = await bleManager.state();
+
+      if (state !== 'PoweredOn') {
+        setBleStatus(`Bluetooth is not ready: ${state}`);
+        return;
+      }
+
+      setIsScanning(true);
+      setBleStatus('Scanning for LDR-RGB...');
+
+      bleManager.startDeviceScan(
+        null,
+        { allowDuplicates: false },
+        (error, device) => {
+          if (error) {
+            bleManager.stopDeviceScan();
+
+            setIsScanning(false);
+            setBleStatus('Scanning failed.');
+            setBleError(error.message);
+
+            return;
+          }
+
+          if (
+            device &&
+            (device.name === DEVICE_NAME ||
+              device.localName === DEVICE_NAME)
+          ) {
+            bleManager.stopDeviceScan();
+
+            if (scanTimeoutRef.current) {
+              clearTimeout(scanTimeoutRef.current);
+              scanTimeoutRef.current = null;
+            }
+
+            setIsScanning(false);
+            setFoundDevice(device);
+            setBleStatus('LDR-RGB found! Ready to connect.');
+          }
+        }
+      );
+
+      // Stop scanning after 12 seconds if nothing is found.
+      scanTimeoutRef.current = setTimeout(() => {
+        bleManager.stopDeviceScan();
+        setIsScanning(false);
+
+        setBleStatus((previous) =>
+          previous === 'Scanning for LDR-RGB...'
+            ? 'Device not found. Try scanning again.'
+            : previous
+        );
+      }, 12000);
+    } catch (error) {
+      setIsScanning(false);
+      setBleStatus('Unable to start scanning.');
+      setBleError(String(error));
+    }
+  }
+
+  // ---------- Connect to RP2350 ----------
+  async function connectToLdr() {
+    if (!foundDevice) {
+      return;
+    }
+
+    try {
+      setBleError('');
+      setBleStatus('Connecting to LDR-RGB...');
+
+      const connected = await bleManager.connectToDevice(
+        foundDevice.id
+      );
+
+      await connected.discoverAllServicesAndCharacteristics();
+
+      setBleDevice(connected);
+      setFoundDevice(connected);
+      setBleStatus('Connected to LDR-RGB!');
+
+      // Detect unexpected disconnections.
+      connected.onDisconnected((error) => {
+        setBleDevice(null);
+        setLastSentHex('');
+        setBleStatus('Disconnected from LDR-RGB.');
+
+        if (error) {
+          setBleError(error.message);
+        }
+      });
+    } catch (error) {
+      setBleStatus('Connection failed.');
+      setBleError(String(error));
+    }
+  }
+
+  // ---------- Disconnect ----------
+  async function disconnectFromLdr() {
+    if (!bleDevice) {
+      return;
+    }
+
+    const device = bleDevice;
+
+    setBleDevice(null);
+    setLastSentHex('');
+    setBleStatus('Disconnecting...');
+
+    try {
+      await device.cancelConnection();
+      setBleStatus('Disconnected.');
+    } catch (error) {
+      setBleStatus('Disconnected.');
+      setBleError(String(error));
+    }
+  }
+
+  // ---------- Automatically transmit selected color ----------
+  useEffect(() => {
+    if (!bleDevice) {
+      return;
+    }
+
+    const rgb = hexToRgb(hexText);
+
+    if (!rgb) {
+      return;
+    }
+
+    const hex = rgbToHex(rgb.r, rgb.g, rgb.b);
+
+    // Brief debounce prevents excessive BLE writes while dragging.
+    const timeout = setTimeout(async () => {
+      try {
+        await bleDevice.writeCharacteristicWithResponseForService(
+          SERVICE_UUID,
+          CHARACTERISTIC_UUID,
+          asciiToBase64(hex)
+        );
+
+        setLastSentHex(hex);
+        setBleError('');
+        console.log(`BLE color sent: ${hex}`);
+      } catch (error) {
+        setBleError(`BLE write failed: ${String(error)}`);
+      }
+    }, 180);
+
+    return () => clearTimeout(timeout);
+  }, [hexText, bleDevice]);
+  
   const squareRef = useRef<View>(null);
   const hueRef = useRef<View>(null);
 
   function updateAll(r: number, g: number, b: number) {
     const hex = rgbToHex(r, g, b);
     const hsv = rgbToHsv(r, g, b);
+
+    // Always keep the latest HSV values available
+    // to the PanResponder callbacks.
+    hsvRef.current = {
+      h: hsv.h,
+      s: hsv.s,
+      v: hsv.v,
+    };
 
     console.log(`Selected color: ${hex}`);
     console.log(`RGB: R=${r} G=${g} B=${b}`);
@@ -242,7 +509,7 @@ export default function Color() {
       const cy = clamp(y, 0, height || SQUARE_SIZE);
       const s = cx / SQUARE_SIZE;
       const v = 1 - cy / SQUARE_SIZE;
-      const rgb = hsvToRgb(hue, s, v);
+      const rgb = hsvToRgb(hsvRef.current.h, s, v);
       updateAll(rgb.r, rgb.g, rgb.b);
     });
   }
@@ -252,7 +519,11 @@ export default function Color() {
       const x = pageX - pageXOffset;
       const cx = clamp(x, 0, width || HUE_WIDTH);
       const h = (cx / HUE_WIDTH) * 360;
-      const rgb = hsvToRgb(h, sat, val);
+      const rgb = hsvToRgb(
+        h,
+        hsvRef.current.s,
+        hsvRef.current.v
+      );
       updateAll(rgb.r, rgb.g, rgb.b);
     });
   }
@@ -304,6 +575,62 @@ export default function Color() {
       >
         <Text style={styles.title}>Color Picker</Text>
 
+
+        {/* ---------- Bluetooth connection panel ---------- */}
+        <View style={styles.blePanel}>
+          <Text style={styles.bleTitle}>Bluetooth Device</Text>
+
+          <Text style={styles.bleStatus}>{bleStatus}</Text>
+
+          {!bleDevice && (
+            <Pressable
+              style={[
+                styles.bleButton,
+                isScanning && styles.bleButtonDisabled,
+              ]}
+              onPress={scanForLdr}
+              disabled={isScanning}
+            >
+              <Text style={styles.bleButtonText}>
+                {isScanning ? 'Scanning...' : 'Scan for LDR-RGB'}
+              </Text>
+            </Pressable>
+          )}
+
+          {foundDevice && !bleDevice && (
+            <Pressable
+              style={styles.bleButton}
+              onPress={connectToLdr}
+            >
+              <Text style={styles.bleButtonText}>
+                Connect to LDR-RGB
+              </Text>
+            </Pressable>
+          )}
+
+          {bleDevice && (
+            <Pressable
+              style={[styles.bleButton, styles.disconnectButton]}
+              onPress={disconnectFromLdr}
+            >
+              <Text style={styles.bleButtonText}>
+                Disconnect
+              </Text>
+            </Pressable>
+          )}
+
+          {lastSentHex !== '' && (
+            <Text style={styles.bleInfo}>
+              Last transmitted: {lastSentHex}
+            </Text>
+          )}
+
+          {bleError !== '' && (
+            <Text style={styles.bleError}>{bleError}</Text>
+          )}
+        </View>
+
+
         <View style={[styles.swatch, { backgroundColor: hexText }]} />
 
         <Text style={styles.label}>Hex value</Text>
@@ -315,6 +642,7 @@ export default function Color() {
           autoCapitalize="characters"
           autoCorrect={false}
           maxLength={7}
+          placeholderTextColor="#888888"
         />
 
         <Text style={styles.label}>Color name</Text>
@@ -325,6 +653,7 @@ export default function Color() {
           placeholder="e.g. royal blue"
           autoCapitalize="words"
           autoCorrect={false}
+          placeholderTextColor="#888888"
         />
 
         <Text style={styles.label}>Spectrum</Text>
@@ -409,6 +738,8 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     fontSize: 16,
     marginBottom: 8,
+    color: '#222222',
+    backgroundColor: '#FFFFFF',
   },
   square: {
     width: SQUARE_SIZE,
@@ -449,5 +780,55 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
     borderWidth: 1,
     borderColor: '#333',
+  },
+
+  blePanel: {
+    width: SQUARE_SIZE,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#ccc',
+    borderRadius: 10,
+    marginBottom: 20,
+    backgroundColor: '#f8f8f8',
+  },
+  bleTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    marginBottom: 6,
+  },
+  bleStatus: {
+    fontSize: 14,
+    color: '#444',
+    marginBottom: 10,
+  },
+  bleButton: {
+    backgroundColor: '#2457C5',
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: 7,
+    alignItems: 'center',
+    marginTop: 8,
+  },
+  bleButtonDisabled: {
+    backgroundColor: '#888',
+  },
+  disconnectButton: {
+    backgroundColor: '#B3261E',
+  },
+  bleButtonText: {
+    color: '#fff',
+    fontWeight: '600',
+    fontSize: 14,
+  },
+  bleInfo: {
+    marginTop: 10,
+    fontSize: 13,
+    color: '#16803C',
+    fontWeight: '600',
+  },
+  bleError: {
+    marginTop: 8,
+    color: '#B3261E',
+    fontSize: 12,
   },
 });
